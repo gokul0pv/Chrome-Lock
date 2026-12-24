@@ -4,3 +4,11 @@ html[data-chrome-lock="solid"] > body,
 html[data-chrome-lock="solid"] > frameset {
   visibility: hidden !important;
 }
+
+/* Printing drops the frosted veil, so a locked page prints blank. */
+@media print {
+  html[data-chrome-lock] > body,
+  html[data-chrome-lock] > frameset {
+    display: none !important;
+  }
+}

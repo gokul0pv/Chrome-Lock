@@ -118,8 +118,9 @@ const relayedKey = (key) => ({
   key, repeat: false, ctrlKey: false, metaKey: false, altKey: false, preventDefault() {}
 });
 
-function numLockHint(code, numLockOn) {
-  if (!field || unlocking || numLockOn || !/^Numpad[0-9]$/.test(code)) return;
+// A Mac has no Num Lock and always reports it off: only hint when no digit came.
+function numLockHint(code, numLockOn, key) {
+  if (!field || field.disabled || unlocking || numLockOn || /^[0-9]$/.test(key) || !/^Numpad[0-9]$/.test(code)) return;
   field.setSubtitle('Num Lock is off', 'transient');
 }
 
@@ -127,14 +128,14 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
   if (!msg || msg.action !== 'clKey' || MODE !== 'embed' || !field) return;
   if (sender.id !== chrome.runtime.id || !sender.tab || sender.tab.id !== myTabId || sender.frameId !== 0) return;
   if ((sender.url || '').startsWith(chrome.runtime.getURL(''))) return; // only the page's content script
-  numLockHint(msg.code, msg.numLock);
+  numLockHint(msg.code, msg.numLock, msg.key);
   if (typeof msg.key === 'string' && /^([0-9]|Backspace|Escape)$/.test(msg.key)) field.onKey(relayedKey(msg.key));
 });
 
 // Swallow browser shortcuts the lock screen is allowed to cancel (reload,
 // DevTools, the Chrome menu, back/forward, find, print, save…).
 document.addEventListener('keydown', (e) => {
-  numLockHint(e.code, e.getModifierState('NumLock'));
+  numLockHint(e.code, e.getModifierState('NumLock'), e.key);
   const plain = !e.ctrlKey && !e.metaKey && !e.altKey;
   if (plain && (/^[0-9]$/.test(e.key) || e.key === 'Backspace' || e.key === 'Escape')) return; // the passcode field
   e.preventDefault();
@@ -146,6 +147,13 @@ document.addEventListener('contextmenu', (e) => e.preventDefault());
 document.addEventListener('dragstart', (e) => e.preventDefault());
 document.addEventListener('wheel', (e) => e.preventDefault(), { passive: false });
 
+// Only this frame notices when another frame of the page takes the keyboard. The
+// content script knows whether it did, or the user just went to another window.
+addEventListener('blur', () => {
+  if (MODE !== 'embed' || myTabId === null || unlocking) return;
+  chrome.tabs.sendMessage(myTabId, { action: 'clFocusLost' }, { frameId: 0 }, () => void chrome.runtime.lastError);
+});
+
 // Live updates: an unlock from another tab or window, or a relock.
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local') return;
@@ -154,9 +162,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 
 // ---------- Init ----------
+// The background worker can be restarting: without its answer the passcode
+// length is unknown, so keep asking.
+async function getState() {
+  for (;;) {
+    const state = await send({ action: 'getState' });
+    if (state.settings) return state;
+    await new Promise((resolve) => setTimeout(resolve, 300));
+  }
+}
+
 async function init() {
   const [state, tab] = await Promise.all([
-    send({ action: 'getState' }),
+    getState(),
     new Promise((resolve) => chrome.tabs.getCurrent((t) => { void chrome.runtime.lastError; resolve(t || null); }))
   ]);
   myTabId = tab ? tab.id : null;

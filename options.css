@@ -1,11 +1,13 @@
 /* Chrome Lock settings: a macOS System Settings–style window in Liquid Glass. */
 :root {
   --text: #1d1d1f;
-  --muted: rgba(60,60,67,.62);
+  --muted: rgba(44,44,52,.78);
   --faint: rgba(60,60,67,.38);
   --sep: rgba(60,60,67,.13);
   --accent: #0a7aff;
-  --red: #ff3b30;
+  --link: #0055c4;
+  --sheet-bg: rgba(246,246,250,.92);
+  --red: #c9190e;
   --green: #28c840;
   --window: rgba(246,246,250,.66);
   --sidebar-top: rgba(255,255,255,.55);
@@ -31,11 +33,13 @@
 @media (prefers-color-scheme: dark) {
   :root {
     --text: #f5f5f7;
-    --muted: rgba(235,235,245,.6);
+    --muted: rgba(235,235,245,.76);
     --faint: rgba(235,235,245,.32);
     --sep: rgba(255,255,255,.09);
     --accent: #0a84ff;
-    --red: #ff453a;
+    --link: #7dbbff;
+    --sheet-bg: rgba(32,33,40,.92);
+    --red: #ff9d96;
     --green: #30d158;
     --window: rgba(28,28,32,.58);
     --sidebar-top: rgba(255,255,255,.1);
@@ -173,7 +177,7 @@ button, input, select { font: inherit; color: inherit; }
 .side-status i.off { background: #ff9f0a; box-shadow: 0 0 8px #ff9f0a; }
 
 /* ---------- Content ---------- */
-.content { display: flex; flex: 1; flex-direction: column; min-width: 0; }
+.content { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; }
 
 .toolbar {
   display: flex;
@@ -205,7 +209,7 @@ button, input, select { font: inherit; color: inherit; }
 }
 .group-title { margin: 22px 12px 8px; font-size: 13px; font-weight: 600; }
 .foot { margin: -10px 12px 18px; color: var(--muted); font-size: 12px; line-height: 1.45; }
-.fine { max-width: 620px; margin: 26px auto 0; color: var(--faint); font-size: 11px; line-height: 1.45; text-align: center; }
+.fine { max-width: 620px; margin: 26px auto 0; color: var(--muted); font-size: 11px; line-height: 1.45; text-align: center; }
 
 .row {
   position: relative;
@@ -474,7 +478,7 @@ button, input, select { font: inherit; color: inherit; }
 .swatch[aria-checked="true"] { box-shadow: 0 0 0 2px var(--window), 0 0 0 4px var(--accent); }
 .swatch:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .wall-name { color: var(--muted); font-size: 12px; }
-.wall-hint { color: var(--faint); font-size: 11.5px; line-height: 1.4; }
+.wall-hint { color: var(--muted); font-size: 11.5px; line-height: 1.4; }
 
 /* Blur on: the preview shows a frosted stand-in for the page behind the glass. */
 .preview.pv-blur .wallpaper { display: none; }
@@ -513,16 +517,18 @@ button, input, select { font: inherit; color: inherit; }
 .sheet-backdrop.closing { animation: fade-out .25s ease both; }
 .sheet-backdrop.closing .sheet { animation: sheet-out .25s ease both; }
 
+/* Nearly opaque: the backdrop's own blur hides the page from the sheet's blur,
+   so the settings text behind would show through. */
 .sheet {
-  --g-top: var(--window);
-  --g-bot: var(--window);
+  --g-top: var(--sheet-bg);
+  --g-bot: var(--sheet-bg);
   --g-blur: 40px;
   --g-lift: 24px;
   --g-spread: 60px;
   --pf-ink: var(--text);
   --pf-muted: var(--muted);
   --pf-error: var(--red);
-  --pf-accent: var(--accent);
+  --pf-accent: var(--link);
   --pf-dot-ring: var(--faint);
   --pf-glow: transparent;
   --pf-ring: color-mix(in srgb, var(--accent) 35%, transparent);
@@ -586,6 +592,10 @@ button, input, select { font: inherit; color: inherit; }
 
 .reduce-motion *, .reduce-motion *::after { animation-duration: .01s !important; transition-duration: .01s !important; }
 
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01s !important; transition-duration: .01s !important; }
+}
+
 /* ---------- Narrow windows: sidebar becomes a top bar ---------- */
 @media (max-width: 760px) {
   .app { flex-direction: column; width: calc(100vw - 24px); height: calc(100vh - 24px); margin-top: 12px; }
@@ -596,6 +606,12 @@ button, input, select { font: inherit; color: inherit; }
   .nav { flex-direction: row; margin: 0 0 0 4px; }
   .nav-item { width: auto; white-space: nowrap; }
   .wall { flex-direction: column; align-items: flex-start; }
+}
+/* No room for five labels: icons only, with the open pane's name beside its icon. */
+@media (max-width: 640px) {
+  .nav { flex: 1; justify-content: space-around; }
+  .nav-item { gap: 0; font-size: 0; }
+  .nav-item.active { gap: 8px; font-size: 13.5px; }
 }
 @media (max-width: 480px) {
   .toolbar .btn { padding: 5px 10px; }

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Chrome Lock",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "Lock all of Chrome behind a macOS-style Liquid Glass passcode screen, drawn over your live, blurred window.",
   "permissions": [
     "storage",

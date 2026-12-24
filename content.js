@@ -81,9 +81,12 @@
   let ticker = null;
   let hideTimer = null;
   let readyTimer = null;
-  let savedTitle = null;
+  let dockTimer = null;
+  let savedTitle = null; // the page's own title, put back on unlock
+  let ownTitle = null;   // our <title>, for pages that have none (yet)
   let iconLink = null;
   let base = null; // viewport size when the lock went up
+  let below = new Set(); // page dialogs and popovers known to be under the lock
 
   // ---------- Build ----------
   function build() {
@@ -114,6 +117,16 @@
     } catch (_) { /* popover unsupported, or host not connected yet */ }
   }
 
+  // Back on top if the page opened a dialog or popover since the last check.
+  // Raising again for one already underneath would only make the lock flicker.
+  function raiseIfCovered() {
+    try {
+      const layers = [...document.querySelectorAll(':modal, :popover-open')].filter((n) => n !== host);
+      if (!host.matches(':popover-open') || layers.some((n) => !below.has(n))) raise();
+      below = new Set(layers);
+    } catch (_) { /* selectors unsupported */ }
+  }
+
   function attach() {
     if (!host.isConnected) {
       (document.documentElement || document).appendChild(host);
@@ -138,9 +151,7 @@
     // If the lock frame never comes up (e.g. the page blocks cross-origin
     // frames), move this tab to the full-page lock screen.
     clearTimeout(readyTimer);
-    readyTimer = setTimeout(() => {
-      if (shown && !frame.classList.contains('ready')) park();
-    }, 4000);
+    readyTimer = setTimeout(parkIfNotReady, 4000);
 
     observer = new MutationObserver(() => {
       if (!shown) return;
@@ -184,6 +195,17 @@
     else hide(animated);
   }
 
+  // Leaving the page loses what was typed into it, so a background tab, which
+  // may only be slow, waits until someone looks at it.
+  function parkIfNotReady() {
+    if (!shown || frame.classList.contains('ready')) return;
+    if (!document.hidden) return park();
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(readyTimer);
+      readyTimer = setTimeout(parkIfNotReady, 1000);
+    }, { once: true });
+  }
+
   function park() {
     try { chrome.runtime.sendMessage({ action: 'parkMe' }, () => void chrome.runtime.lastError); } catch (_) {}
   }
@@ -195,8 +217,28 @@
 
   // ---------- Tab title and icon ----------
   function maskTab() {
-    if (savedTitle === null) savedTitle = document.title;
-    if (document.title !== MASK_TITLE) document.title = MASK_TITLE;
+    if (document.documentElement instanceof HTMLElement) {
+      // The page set a title through our element: it's the page's from now on.
+      if (ownTitle && ownTitle.textContent !== MASK_TITLE) ownTitle = null;
+      const pageTitle = [...document.querySelectorAll('title')]
+        .find((t) => t instanceof HTMLTitleElement && t !== ownTitle);
+      if (pageTitle) {
+        // Ours comes first when the page was still loading; it would hide the real one.
+        ownTitle?.remove();
+        ownTitle = null;
+      } else if (!ownTitle && document.head) {
+        ownTitle = document.createElement('title');
+        ownTitle.textContent = MASK_TITLE;
+        document.head.appendChild(ownTitle);
+      }
+      if (pageTitle && document.title !== MASK_TITLE) {
+        savedTitle = document.title;
+        document.title = MASK_TITLE;
+      }
+    } else if (document.title !== MASK_TITLE) { // a bare SVG or XML file
+      savedTitle = document.title;
+      document.title = MASK_TITLE;
+    }
     if (!iconLink && document.head) {
       iconLink = document.createElement('link');
       iconLink.rel = 'icon';
@@ -208,6 +250,8 @@
   }
 
   function unmaskTab() {
+    ownTitle?.remove();
+    ownTitle = null;
     if (savedTitle !== null && document.title === MASK_TITLE) document.title = savedTitle;
     savedTitle = null;
     iconLink?.remove();
@@ -217,32 +261,45 @@
   // ---------- Watchdog (every 500 ms while shown) ----------
   function measure() {
     const dpr = window.devicePixelRatio || 1;
-    return { w: innerWidth * dpr, h: innerHeight * dpr, ow: outerWidth, oh: outerHeight };
+    return { w: innerWidth, h: innerHeight, ow: outerWidth, oh: outerHeight, dpr };
   }
 
   function tick() {
     if (!shown) return;
+    // The extension was reloaded, updated or removed: this lock can no longer be
+    // opened. Take it down; a reloaded extension covers the page with its own.
+    if (!chrome.runtime?.id) { locked = false; hide(false); return; }
     attach();
-    // The page changed its title: remember it for unlock, keep the tab masked.
-    if (document.title !== MASK_TITLE) savedTitle = document.title;
-    maskTab();
+    maskTab(); // also remembers a title the page changed meanwhile
     // Page dialogs, popovers or fullscreen opened after the lock: get back on top.
     if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
-    try {
-      const others = [...document.querySelectorAll(':modal, :popover-open')].some((n) => n !== host);
-      if (others) raise();
-    } catch (_) {}
+    raiseIfCovered();
   }
+
+  // A page dialog or popover opening: cover it at once.
+  addEventListener('toggle', (e) => {
+    if (!shown || e.target === host || e.newState !== 'open') return;
+    below.delete(e.target);
+    raiseIfCovered();
+  }, true);
 
   // Something docked into the window (DevTools, a side panel) shrinks the page
   // without the window changing size. DevTools would show the page's content,
   // so the tab moves to the full-page lock screen.
+  const docked = (now) => {
+    const sameWindow = Math.abs(now.ow - base.ow) < 4 && Math.abs(now.oh - base.oh) < 4;
+    // Zoomed, or moved to a monitor with another scale: sizes aren't comparable.
+    if (!sameWindow || now.dpr !== base.dpr) { base = now; return false; }
+    // Lost share of the page times the window size, so zoom and screen scale
+    // don't matter. A toolbar or an info bar takes less than this.
+    return (1 - now.w / base.w) * now.ow > 160 || (1 - now.h / base.h) * now.oh > 160;
+  };
   addEventListener('resize', () => {
     if (!shown || !base) return;
-    const now = measure();
-    const sameWindow = Math.abs(now.ow - base.ow) < 4 && Math.abs(now.oh - base.oh) < 4;
-    if (!sameWindow) { base = now; return; }
-    if (base.w - now.w > 160 || base.h - now.h > 160) park();
+    clearTimeout(dockTimer);
+    // Chrome can report the page's new size before the window's: look again
+    // before leaving the page.
+    if (docked(measure())) dockTimer = setTimeout(() => { if (shown && docked(measure())) park(); }, 250);
   });
 
   // ---------- Input: nothing reaches the page while locked ----------
@@ -290,6 +347,8 @@
       clearTimeout(readyTimer);
       frame.classList.add('ready');
       focusFrame();
+    } else if (msg.action === 'clFocusLost' && document.hasFocus()) {
+      focusFrame(); // a frame inside the page took the keyboard: take it back
     }
   });
 

@@ -34,7 +34,10 @@ function toast(text, isError = false) {
 function showPane(name) {
   if (!PANES.includes(name)) name = 'passcode';
   document.querySelectorAll('.pane').forEach((p) => p.classList.toggle('active', p.id === `pane-${name}`));
-  document.querySelectorAll('[data-pane]').forEach((b) => b.classList.toggle('active', b.dataset.pane === name));
+  document.querySelectorAll('[data-pane]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.pane === name);
+    b.setAttribute('aria-current', String(b.dataset.pane === name));
+  });
   $('pane-title').textContent = $(`pane-${name}`).dataset.title;
   document.querySelector('.scroller').scrollTop = 0;
   history.replaceState(null, '', `#${name}`);
@@ -68,7 +71,7 @@ function render() {
   $('side-name').textContent = name || 'Your Name';
   $('hero-name').textContent = name || 'Your Name';
   [$('side-avatar'), $('big-avatar'), $('pv-avatar')].forEach((el) => clRenderAvatar(el, s));
-  if (document.activeElement !== $('profileName')) $('profileName').value = s.profileName || '';
+  if (document.activeElement !== $('profileName') && !typingTimers.profileName) $('profileName').value = s.profileName || '';
   $('remove-photo').disabled = !s.avatar;
 
   // Passcode status
@@ -87,7 +90,7 @@ function render() {
 
   SWITCHES.forEach((k) => { $(k).checked = !!s[k]; });
   SELECTS.forEach((k) => { $(k).value = String(s[k]); $(k).syncMenu?.(); });
-  if (document.activeElement !== $('message')) $('message').value = s.message || '';
+  if (document.activeElement !== $('message') && !typingTimers.message) $('message').value = s.message || '';
 
   renderSwatches();
   renderPreview();
@@ -134,6 +137,7 @@ const LOG_META = {
   lockout: { title: 'Unlocking Disabled', color: '#ff453a', icon: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M12 9v4M12 16h.01"/>' },
   setup:   { title: 'Passcode On',        color: '#8e8e93', icon: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>' },
   change:  { title: 'Passcode Changed',   color: '#8e8e93', icon: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>' },
+  tamper:  { title: 'Tampering Blocked',  color: '#ff453a', icon: '<path d="M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6z"/><path d="M12 9v4M12 16h.01"/>' },
   remove:  { title: 'Passcode Off',       color: '#8e8e93', icon: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3"/>' }
 };
 
@@ -305,10 +309,23 @@ document.querySelector('.scroller').addEventListener('scroll', () => closeMenu()
 SELECTS.forEach((k) => enhanceSelect($(k)));
 
 function saveWhileTyping(id, okText, onInput) {
+  const saveNow = () => {
+    if (!typingTimers[id]) return;
+    clearTimeout(typingTimers[id]);
+    typingTimers[id] = null;
+    save({ [id]: $(id).value.trim() }, okText);
+  };
   $(id).addEventListener('input', () => {
     onInput?.();
     clearTimeout(typingTimers[id]);
-    typingTimers[id] = setTimeout(() => save({ [id]: $(id).value.trim() }, okText), 600);
+    typingTimers[id] = setTimeout(saveNow, 600);
+  });
+  // Leaving the field or the page: don't wait, or the last words are lost.
+  $(id).addEventListener('change', saveNow);
+  addEventListener('pagehide', () => {
+    if (!typingTimers[id] || !state?.settings) return;
+    // A message to the background worker no longer arrives from a closing tab.
+    chrome.storage.local.set({ settings: { ...state.settings, [id]: $(id).value.trim() } });
   });
 }
 
@@ -330,7 +347,10 @@ async function setPhoto(file) {
     const side = Math.min(bmp.width, bmp.height);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 256;
-    canvas.getContext('2d').drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
+    const g = canvas.getContext('2d');
+    g.fillStyle = '#fff'; // JPEG has no transparency; without this it turns black
+    g.fillRect(0, 0, 256, 256);
+    g.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 256, 256);
     bmp.close();
     await save({ avatar: canvas.toDataURL('image/jpeg', 0.86) }, 'Picture updated');
   } catch (_) {
@@ -369,8 +389,11 @@ $('clear-log').addEventListener('click', async () => {
 // Passcode sheet flows
 // ---------------------------------------------------------------------------
 
+let sheetOpener = null;
+
 function openSheet(opts) {
   const sheet = $('sheet');
+  sheetOpener = document.activeElement;
   document.activeElement?.blur();
   sheet.hidden = false;
   sheet.classList.remove('closing');
@@ -379,14 +402,15 @@ function openSheet(opts) {
     keyboard: true,
     sound: !!state.settings.keySound,
     hint: '',
-    onCancel: closeSheet,
+    onCancel: () => closeSheet(),
     ...opts
   });
 }
 
-function closeSheet() {
+// Focus goes to focusId, or back to the button that opened the sheet.
+function closeSheet(focusId) {
   const sheet = $('sheet');
-  if (sheet.hidden) return;
+  if (sheet.hidden || sheet.classList.contains('closing')) return;
   sheet.classList.add('closing');
   field?.setKeyboard(false);
   setTimeout(() => {
@@ -395,19 +419,21 @@ function closeSheet() {
     $('app').inert = false;
     field?.destroy();
     field = null;
+    (focusId ? $(focusId) : sheetOpener)?.focus();
   }, 260);
 }
 
-$('sheet-cancel').addEventListener('click', closeSheet);
+$('sheet-cancel').addEventListener('click', () => closeSheet());
 $('sheet').addEventListener('pointerdown', (e) => { if (e.target === $('sheet')) field?.nudge(); });
 
 function slideStep(fn) {
   const root = $('sheet-field');
+  const mine = field;
   root.animate(
     [{ opacity: 1, transform: 'translateX(0)' }, { opacity: 0, transform: 'translateX(-28px)' }],
     { duration: 150, easing: 'ease-in', fill: 'forwards' }
   ).onfinish = () => {
-    fn();
+    if (field === mine) fn(); // unless the sheet was cancelled meanwhile
     root.animate(
       [{ opacity: 0, transform: 'translateX(28px)' }, { opacity: 1, transform: 'translateX(0)' }],
       { duration: 220, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'forwards' }
@@ -416,6 +442,7 @@ function slideStep(fn) {
 }
 
 function failure(res) {
+  if (!field) return;
   field.shake();
   if (res.lockoutUntil) {
     const mins = Math.ceil((res.lockoutUntil - Date.now()) / 60000);
@@ -452,8 +479,11 @@ function newPasscodeSteps(title, onDone) {
         field.setOptionsLabel('');
         field.opts.onComplete = (again) => {
           if (again !== first) {
+            const mine = field;
             field.shake();
-            setTimeout(() => slideStep(() => enterNew('Passcodes didn’t match. Try again.', 'error')), 500);
+            setTimeout(() => {
+              if (field === mine) slideStep(() => enterNew('Passcodes didn’t match. Try again.', 'error'));
+            }, 500);
             return;
           }
           onDone(again);
@@ -464,9 +494,9 @@ function newPasscodeSteps(title, onDone) {
   enterNew();
 }
 
-function finish(text) {
-  field.success();
-  setTimeout(closeSheet, 300);
+function finish(text, focusId) {
+  field?.success();
+  setTimeout(() => closeSheet(focusId), 300);
   toast(text);
   load();
 }
@@ -476,14 +506,10 @@ function startSetup() {
   newPasscodeSteps('Choose a passcode', async (pin) => {
     const res = await send({ action: 'setup', pin });
     if (!res.success) return failure(res);
-    finish('Passcode turned on');
-    if (state.settings.profileName) {
-      showPane('passcode');
-    } else {
-      // Next: the name and picture shown on the lock screen.
-      showPane('profile');
-      setTimeout(() => $('profileName').focus(), 350);
-    }
+    // Next, if there's no name yet: the name and picture shown on the lock screen.
+    const named = !!state.settings.profileName;
+    finish('Passcode turned on', named ? undefined : 'profileName');
+    showPane(named ? 'passcode' : 'profile');
   });
 }
 

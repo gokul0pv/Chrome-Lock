@@ -80,10 +80,27 @@ async function isLocked() {
   return !!locked && !!(await getPin());
 }
 
-async function addLog(type, detail = '') {
-  const { log = [] } = await local.get('log');
-  log.unshift({ t: Date.now(), type, detail });
-  await local.set({ log: log.slice(0, LOG_LIMIT) });
+// Runs read-then-write jobs one after another, so two at once can't overwrite
+// each other's result.
+function queue() {
+  let tail = Promise.resolve();
+  return (fn) => {
+    const run = tail.then(fn);
+    tail = run.catch(() => {});
+    return run;
+  };
+}
+const logQueue = queue();
+const pinQueue = queue();
+const settingsQueue = queue();
+
+function addLog(type, detail = '') {
+  const entry = { t: Date.now(), type, detail };
+  return logQueue(async () => {
+    const { log = [] } = await local.get('log');
+    log.unshift(entry);
+    await local.set({ log: log.slice(0, LOG_LIMIT) });
+  });
 }
 
 // ---------------------------------------------------------------------------
@@ -125,7 +142,12 @@ function safeEqual(a, b) {
 }
 
 // Verifies a passcode, applying failed-attempt counting and escalating lockouts.
-async function checkPin(pin) {
+// One at a time: guesses sent together must each count before the next is checked.
+function checkPin(pin) {
+  return pinQueue(() => checkPinNow(pin));
+}
+
+async function checkPinNow(pin) {
   const stored = await getPin();
   if (!stored) return { ok: false, error: 'No passcode is set' };
 
@@ -156,7 +178,6 @@ async function checkPin(pin) {
   await addLog('fail', `Failed attempt #${failed}`);
   return result;
 }
-
 
 // ---------------------------------------------------------------------------
 // Trusted writes: only this worker may change the lock state or passcode.
@@ -337,7 +358,9 @@ async function coverActiveTab(windowId) {
   if (tab) await coverTab(tab);
 }
 
-function enforce() {
+// takeFocus only when the user is in Chrome: the 30-second watchdog runs this
+// too, and must not pull them out of another app.
+function enforce(takeFocus = false) {
   return guard(async () => {
     let host = await getHost();
     if (!host) {
@@ -349,22 +372,24 @@ function enforce() {
     // taskbar never shows an uncovered page, even for a moment.
     const wins = await chrome.windows.getAll({ windowTypes: ['normal', 'popup', 'app'] });
     for (const w of wins) await coverActiveTab(w.id);
-    if (host) await chrome.windows.update(host.id, { focused: true }).catch(() => {});
+    if (host && takeFocus) await chrome.windows.update(host.id, { focused: true }).catch(() => {});
   });
 }
 
 async function engageLock(reason) {
   if (!(await getPin())) return { success: false, error: 'Set a passcode first' };
   const already = await isLocked();
+  let inChrome = false;
   if (!already) {
     // Choose the window to lock before any focus event can.
     const host = await pickHost();
+    inChrome = !!(host && host.focused);
     await session.remove('hostWindowId');
     if (host) await session.set({ hostWindowId: host.id });
     await trustedSet({ isLocked: true }); // every page raises its glass lock now
     await addLog('lock', reason);
   }
-  await enforce();
+  await enforce(inChrome);
   return { success: true };
 }
 
@@ -430,7 +455,9 @@ chrome.runtime.onInstalled.addListener(async ({ reason }) => {
     chrome.tabs.create({ url: chrome.runtime.getURL('options.html#setup') });
   } else {
     // Chrome doesn't expose the profile name or photo to extensions, so ask for them once.
-    if (reason === 'update' && !(await getSettings()).profileName && !(await isLocked())) {
+    const { askedName } = await local.get('askedName');
+    if (reason === 'update' && !askedName && !(await getSettings()).profileName && !(await isLocked())) {
+      await local.set({ askedName: true });
       chrome.tabs.create({ url: chrome.runtime.getURL('options.html#profile') });
     }
     enforce();
@@ -515,7 +542,11 @@ chrome.tabs.onActivated.addListener(({ tabId }) => {
 
 chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   if (!tab.active || !(info.status === 'complete' || info.url || info.discarded === false)) return;
-  guard(() => coverTab(tab));
+  guard(async () => {
+    // The tab may have moved on (or already been covered) while this waited its turn.
+    const now = await chrome.tabs.get(tabId).catch(() => null);
+    if (now && now.active) await coverTab(now);
+  });
 });
 
 // Watchdog: re-check every 30 seconds while locked, in case any event was missed.
@@ -603,12 +634,14 @@ const handlers = {
   async saveSettings({ settings }) {
     if (await isLocked()) return { success: false, error: 'Unlock first' };
     if (!settings || typeof settings !== 'object') return { success: false, error: 'Invalid settings' };
-    const current = await getSettings();
     for (const [key, value] of Object.entries(settings)) {
       if (!VALIDATORS[key] || !VALIDATORS[key](value)) return { success: false, error: `Invalid value for ${key}` };
-      current[key] = value;
     }
-    await local.set({ settings: current });
+    const current = await settingsQueue(async () => {
+      const next = { ...(await getSettings()), ...settings };
+      await local.set({ settings: next });
+      return next;
+    });
     await applyIdleSettings();
     return { success: true, settings: current };
   },

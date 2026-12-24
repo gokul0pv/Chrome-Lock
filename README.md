@@ -60,28 +60,28 @@ All eight wallpapers: Tahoe, Aurora, Sunset, Ocean (top); Forest, Rose Gold, Gra
 1. **Glass lock** — `content.js` adds a closed-shadow-DOM element to every web page, shown as a top-layer popover so it sits above page dialogs. A `backdrop-filter` veil blurs the live page; on top, `lock.html?mode=embed` runs in an extension frame, so the passcode is typed into a document the page can't read. Keys pressed while the page still has focus are swallowed and relayed to that frame. The tab's title and icon are masked while locked.
 2. **Window guard** — `background.js` keeps the window you were using visible and minimizes every other Chrome window. Windows restored, created or focused while locked are minimized again; if the locked window is closed or minimized, the next window you bring up becomes the locked one. DevTools windows are closed, and a 30-second `alarms` watchdog re-checks in case an event was missed.
 3. **Pages extensions can't draw over** — New Tab, `chrome://` pages, the Web Store, error pages and the like are sent to the full-page lock (`lock.html?mode=tab`), which goes back to the page after unlock. Pages opened before the extension was installed get the content script injected (`scripting`).
-4. **Tamper guard** — only the background worker may change the lock state or passcode; a write from anywhere else (e.g. DevTools pointed at the lock frame) is reverted and logged. If something docks into the window while locked (DevTools, a side panel), the tab moves to the full-page lock.
+4. **Tamper guard** — only the background worker may change the lock state or passcode; a write from anywhere else (e.g. DevTools pointed at the lock frame) is reverted and logged. If something docks into the window while locked (DevTools, a side panel), the tab moves to the full-page lock. Printing a locked page gives a blank sheet.
 5. **Passcode storage** — PBKDF2-SHA256 (150,000 iterations) with a random per-install salt, stored in `chrome.storage.local`. Settings can't be changed while locked.
 
 ## Security notes
 
 Chrome Lock is a **privacy screen**, not OS-level security:
 
-- Anyone who can use your Windows account can still open Chrome's profile folder, or launch Chrome with extensions disabled.
+- Anyone who can use your computer account can still open Chrome's profile folder, or launch Chrome with extensions disabled.
 - If the extension isn't allowed in Incognito, Incognito windows aren't covered (enable "Allow in Incognito" on the extension's details page).
 - The lock covers the page area. Chrome's own toolbar (tab strip, address bar, bookmarks bar) stays on screen, though tab titles and icons are masked; other Chrome windows are minimized.
 - The live page is blurred heavily enough that text can't be read, but colours and layout show through. Turn off **Show the live page behind frosted glass** for an opaque lock.
 - A 4–6 digit passcode is easy to brute-force if someone copies the profile's data files. The hash only stops casual inspection.
 - To stop people from using DevTools to tamper with the lock, an admin can set the `DeveloperToolsAvailability` Chrome policy.
 
-For real protection, use a separate OS account, full-disk encryption, and lock your computer (`Win + L`) when you walk away.
+For real protection, use a separate OS account, full-disk encryption, and lock your computer (`Win + L`, or `Ctrl + Cmd + Q` on a Mac) when you walk away.
 
 **Forgot your passcode?** Remove and reinstall the extension (this wipes its data).
 
 ## Project structure
 
 ```
-chrome-profile-lock/
+Chrome-Lock/
 ├── manifest.json        # MV3 manifest (permissions: storage, tabs, idle, alarms, scripting, <all_urls>; lock-now command)
 ├── background.js        # Lock state, window guard, passcode hashing, idle/startup, messaging
 ├── lock.html/.css/.js   # Lock screen: over the live page (embed) or full page (tab)
@@ -89,11 +89,15 @@ chrome-profile-lock/
 ├── glass.css            # Shared Liquid Glass material + avatar styles
 ├── options.html/.css/.js# macOS System Settings–style page
 ├── content.js           # Glass lock over every web page while locked
-├── lock-overlay.css     # Hides page <body> in wallpaper mode
+├── lock-overlay.css     # Hides page <body> in wallpaper mode and when printing
 ├── themes.js            # Wallpaper palettes + avatar helper
 ├── wallpaper.css        # Animated gradient wallpaper
 └── icons/               # 16/32/48/128 px icons
 ```
+
+## Author
+
+Gokul PV is the only author and contributor. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## License
 
